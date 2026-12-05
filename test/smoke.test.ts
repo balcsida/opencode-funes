@@ -124,7 +124,16 @@ exit 0
       throw new Error(`${error instanceof Error ? error.message : error}\n--- opencode serve stdout:\n${out.slice(-2000)}\n--- opencode serve stderr:\n${err.slice(-4000)}`);
     }
   }
-  return { tmp, project, env, spawn, prompt, converted, serving };
+  // The sessions funes was handed an answer of.
+  const answered = async () => new Set((await readFile(imported, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(turn => turn.role === "assistant").map(turn => turn.session_id)).size;
+  // What `opencode-funes backfill` prints, run as a user would against the server at `url`.
+  async function backfilled(url: string, password: string) {
+    const cli = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "backfill", "--url", url, "--directory", project, "--out", join(tmp, "backfill-out")],
+      { env: { ...env, OPENCODE_SERVER_PASSWORD: password }, stdout: "pipe", stderr: "pipe" });
+    const [out, err] = await Promise.all([new Response(cli.stdout).text(), new Response(cli.stderr).text(), cli.exited]);
+    return out + err;
+  }
+  return { tmp, project, env, spawn, prompt, converted, answered, backfilled, serving };
 }
 const basic = (password: string) => ({ authorization: `Basic ${btoa(`opencode:${password}`)}` });
 // Whether the server answers well; a request it accepts and holds while it starts is given up on.
@@ -142,6 +151,7 @@ test.skipIf(!V1)("OpenCode 1: the plugin registers funes and converts a prompted
     // Registered by the plugin's config hook; OpenCode lists it once it has tried to connect.
     await until(async () => Object.keys(await (await fetch(`${url}/mcp?directory=${encodeURIComponent(h.project)}`, { headers })).json()).includes("funes"), "funes among the MCP servers");
     await h.converted();
+    expect(await h.backfilled(url, "smoke")).toContain("Converted 1 OpenCode 1 sessions");
   });
 }, 120_000);
 
@@ -155,9 +165,36 @@ test.skipIf(!V2)("OpenCode 2: the plugin registers funes and converts a prompted
     const { url, password } = JSON.parse(await readFile(registration, "utf8"));
     const headers = basic(password);
     await until(() => answers(`${url}/api/info`, headers), "OpenCode 2 to serve", 90_000);
-    await h.prompt([V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT], { OPENCODE_PASSWORD: password });
+    const run = [V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT];
+    await h.prompt(run, { OPENCODE_PASSWORD: password });
     // Registered by the plugin's MCP transform; OpenCode lists it once it has tried to connect.
     await until(async () => ((await (await fetch(`${url}/api/mcp?directory=${encodeURIComponent(h.project)}`, { headers })).json()).data as Array<{ name: string }>).some(s => s.name === "funes"), "funes among the MCP servers");
     await h.converted();
+    // The service loads the plugin for a project with its first session, which the startup sweep
+    // may then find; a second session is only converted by the event that ends its run.
+    await h.prompt(run, { OPENCODE_PASSWORD: password });
+    await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
+    expect(await h.backfilled(url, password)).toContain("Converted 2 OpenCode 2 sessions");
+  });
+}, 120_000);
+
+// OpenCode 2.1.0 is the first to hand a plugin its sessions, which is what a server without a
+// service registration relies on.
+const foreground = V2 && Bun.semver.order(Bun.spawnSync([V2, "--version"]).stdout.toString().match(/\d+\.\d+\.\d+/)?.[0] ?? "0.0.0", "2.1.0") >= 0;
+
+test.skipIf(!foreground)("OpenCode 2 in the foreground: the plugin reads sessions through its context and converts a prompted session", async () => {
+  const h = await home(fakeModel());
+  const port = freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const auth = { OPENCODE_PASSWORD: "smoke" };
+  await h.serving([V2!, "serve", "--hostname", "127.0.0.1", "--port", String(port), "--print-logs", "--log-level", "info"], auth, async () => {
+    await until(() => answers(`${url}/api/info`, basic("smoke")), "OpenCode 2 to serve", 90_000);
+    const run = [V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT];
+    await h.prompt(run, auth);
+    await h.converted();
+    await h.prompt(run, auth);
+    await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
+    expect(existsSync(join(h.env.XDG_STATE_HOME, "opencode/service.json"))).toBe(false);
+    expect(await readFile(join(h.env.HOME, ".funes/agents/opencode/funes-sync.log"), "utf8")).toContain("read through the plugin context");
   });
 }, 120_000);

@@ -9,7 +9,7 @@ It follows funes's
 [integration contract](https://github.com/huggingface/funes/blob/main/CONTRIBUTING.md#the-integration-contract),
 so it needs funes **1.4.0** or newer; it is developed against **1.9.1**, whose memory binding and
 publishing this README describes. It works with OpenCode 1 (**1.18.29** or newer) and OpenCode 2,
-and is developed against **1.18.31** and **2.0.20**.
+and is developed against **1.18.31** and **2.4.5**.
 
 ## Install
 
@@ -58,7 +58,9 @@ is kept in front, and `funes index` and `funes push` run with the same. Existing
 including a disabled or custom funes server, are preserved. The agent discovers the tools from
 funes itself; the plugin does not restate them. OpenCode 2 has no configuration hook: there the plugin registers
 the same server through the MCP domain, again only when none named `funes` is configured, and
-it shows up as `mcp.servers.funes` in OpenCode 2's terms.
+it shows up as `mcp.servers.funes` in OpenCode 2's terms. It is registered as a shared server
+(`pool`), started in the bundle's directory, so OpenCode 2.2.6 and newer run one funes for every
+project; older ones run one for each.
 
 `funes bind <memory>` changes the memory, every installed agent following: funes re-runs this
 setup, which records the memory beside the bundle, and OpenCode takes it at its next start.
@@ -89,11 +91,16 @@ idle markers are not turns.
 OpenCode 1 hands the plugin a client for its server. OpenCode 2 hands it none, so the plugin
 reads sessions through the background service it runs in, whose URL and password the service
 registers in `~/.local/state/opencode/service.json` (under `$XDG_STATE_HOME` when set). A
-plugin hosted by anything else — `opencode serve` in the foreground, an embedded server —
-finds no registration naming its process, logs that, and still registers recall. A session has
-gone idle when OpenCode 2 reports its execution ended. The service loads one plugin instance
-per project it serves and hands each the whole event stream; an instance converts the sessions
-of its own project and leaves the rest to theirs.
+plugin hosted by anything else — `opencode serve` in the foreground, `opencode --standalone`, an
+embedded server — finds no registration naming its process, and reads sessions through the
+session domain OpenCode 2.1.0 and newer hand a plugin instead. That gives a session from its
+last compaction on, so what came before a compaction is indexed only if funes drained it from
+the spool before the compaction happened. An older OpenCode 2 hands a plugin no list of
+sessions: there it logs that sessions are not indexed, and still registers recall. A session has
+gone idle when OpenCode 2 reports its execution ended. The service loads one plugin instance per
+project it serves and hands each every project's events, from OpenCode 2.2.0 only the ones the
+plugin asks for (those that end a run); an instance converts the sessions of its own project and
+leaves the rest to theirs.
 
 funes is append-only, and OpenCode's history is not. A turn's `seq` is given once, in the
 order turns are first converted, and the plugin remembers it beside the bundle: a message
@@ -142,12 +149,13 @@ ids the plugin gives them, so a session converted this way and one captured live
 session in the memory. Turns are numbered as the session stands, without the plugin's
 record. Neither path writes OpenCode storage or requests model inference.
 
-The CLI tells the two servers apart by `GET /api/info`, which only OpenCode 2 answers. An
-OpenCode 1 server is read through the pinned v1 SDK: session lists grow from 100 to 102400
-until a response is shorter than the requested limit, avoiding timestamp cursor gaps and the
-default 100-session cap, and a saturated ceiling fails explicitly. This relies on OpenCode
-1.18.31's runtime `limit` support, which its v1 TypeScript query declaration omits; message
-fetches have no limit, so OpenCode returns the complete oldest-first list. An OpenCode 2
+The CLI tells the two servers apart by `GET /api/info`, where OpenCode 2 names its version;
+OpenCode 1 answers there with its web UI, as on any path it does not know. An OpenCode 1
+server is read through the pinned v1 SDK: session lists grow from 100 to 102400 until a
+response is shorter than the requested limit, avoiding timestamp cursor gaps and the default
+100-session cap, and a saturated ceiling fails explicitly. This relies on OpenCode 1.18.31's
+runtime `limit` support, which its v1 TypeScript query declaration omits; message fetches have
+no limit, so OpenCode returns the complete oldest-first list. An OpenCode 2
 server is read through its HTTP API with `fetch`: sessions and messages come in pages of 200
 followed by cursor, messages oldest first. The plugin preserves the supplied client's
 transport and authentication, including in-process servers, and depends on no `@opencode`
@@ -175,10 +183,15 @@ bun run smoke                        # real OpenCode 1 and 2, fetched into .smok
 The smoke test drives the real binaries of both lines, fetched from npm once by
 `scripts/smoke`: each is installed with the bundle the way funes installs it, given a fake
 model that streams one answer, served in the background, and asked through `opencode run`
-for a prompt, until funes is handed the session and the `funes` MCP server is listed. It
-needs no model and no network beyond the fetch. `OPENCODE_V1` and `OPENCODE_V2` name binaries
-of your own, and `SMOKE_KEEP=1` leaves the temporary homes behind, logs included. Pull
-requests run the tests, the typecheck and the smoke test on Linux and macOS.
+for a prompt, until funes is handed the session and the `funes` MCP server is listed.
+OpenCode 2 is asked twice: its service loads the plugin with a project's first session, which
+the startup sweep may find, so only the second is sure to be converted by going idle. It is then
+served once more in the foreground, where nothing registers a service and the plugin reads
+sessions through its context. The CLI's `backfill` is run against the served OpenCode 1 and the
+OpenCode 2 service too, which is how it is known to tell them apart. It needs no model and no
+network beyond the fetch. `OPENCODE_V1` and `OPENCODE_V2` name binaries of your own, and
+`SMOKE_KEEP=1` leaves the temporary homes behind, logs included. Pull requests run the tests,
+the typecheck and the smoke test on Linux and macOS.
 
 To try a working copy in OpenCode itself, on the memory this host is bound to:
 

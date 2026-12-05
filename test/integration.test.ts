@@ -5,7 +5,7 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } fro
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { backfill, emit, index, sourceV1, sourceV2, type SessionV2 } from "../opencode/core";
+import { backfill, emit, index, sourceV1, sourceV2, type MessageV2, type SessionV2 } from "../opencode/core";
 import type installed from "../opencode/plugin";
 import { messages, messagesV2, session } from "./fixtures";
 
@@ -27,7 +27,7 @@ const BASIC_V2 = "Basic b3BlbmNvZGU6dGVzdA=="; // opencode:test, from the servic
 // run — against an OpenCode that serves `count` sessions, as OpenCode 1 or, with `v2`, as the
 // OpenCode 2 background service this process is registered as, and a funes that drains the spool
 // the way `funes index --harness opencode` does: each turns file read whole, then deleted.
-async function fixture(count = 1, { memory = "", setup = true, v2 = false, pid = process.pid } = {}) {
+async function fixture(count = 1, { memory = "", setup = true, v2 = false, pid = process.pid, list = true } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), "opencode-funes-"));
   cleanups.push(() => rm(tmp, { recursive: true, force: true }));
   const home = join(tmp, "home");
@@ -89,6 +89,8 @@ for (const name of readdirSync(spool)) {
       const row = rowsV2().find(r => r.id === id);
       return row ? Response.json({ data: row }) : new Response("Not found", { status: 404 });
     }
+    // OpenCode 1 answers a path it does not know with its web UI.
+    if (url.pathname.startsWith("/api/")) return new Response("<!doctype html><title>OpenCode</title>", { headers: { "content-type": "text/html" } });
     if (url.pathname === "/session") {
       if (failList-- > 0) return Response.json({ error: "offline" }, { status: 503 });
       const limit = Number(url.searchParams.get("limit"));
@@ -104,8 +106,8 @@ for (const name of readdirSync(spool)) {
   const input: PluginInput = { client, directory, worktree: directory, serverUrl: server.url,
     project: { id: "project", worktree: directory, time: { created: 1000 } },
     experimental_workspace: { register() {} }, $: Bun.$ };
-  // What OpenCode 2 hands a plugin, as far as this one uses it: its location, the event stream,
-  // and the MCP editor. The service registration it reads is written where XDG_STATE_HOME says.
+  // What OpenCode 2 hands a plugin, as far as this one uses it: its location, its sessions, the
+  // event stream, and the MCP editor. The service registration it reads is written where XDG_STATE_HOME says.
   const state = join(tmp, "state");
   const previous = process.env.XDG_STATE_HOME;
   process.env.XDG_STATE_HOME = state;
@@ -115,9 +117,37 @@ for (const name of readdirSync(spool)) {
   const events: Array<{ type: string; data?: { sessionID?: string; status?: { type: string } } }> = [];
   let arrived: (() => void) | undefined;
   const mcp = new Map<string, object>();
+  const subscribed: Array<{ signal?: AbortSignal; types?: string[] }> = [];
+  // The session domain of OpenCode 2.1.0 and newer, over the rows and messages the HTTP fixture
+  // serves; `list: false` leaves out `list`, as 2.0.x does. Every call is kept.
+  const calls: Array<{ method: string; input: Record<string, unknown> }> = [];
+  const sessions = {
+    ...(list && { async list(input: { limit?: number; cursor?: string; directory?: string }) {
+      calls.push({ method: "list", input });
+      const offset = Number(input.cursor ?? 0);
+      const limit = input.limit ?? 50;
+      const data = rowsV2().slice(offset, offset + limit);
+      // As OpenCode 2 does: a next cursor with every page that has rows, the last one included.
+      return { data, cursor: data.length ? { next: String(offset + limit) } : {} };
+    } }),
+    async get(input: { sessionID: string }) {
+      calls.push({ method: "get", input });
+      const row = rowsV2().find(r => r.id === input.sessionID);
+      if (!row) throw new Error("not found");
+      return row;
+    },
+    async context(input: { sessionID: string }) {
+      calls.push({ method: "context", input });
+      if (broken.has(input.sessionID)) throw new Error("unreadable");
+      return current as MessageV2[];
+    },
+  };
   const ctx = {
     location: { directory },
-    event: { async *subscribe({ signal }: { signal?: AbortSignal } = {}) {
+    session: sessions,
+    event: { async *subscribe(options: { signal?: AbortSignal; types?: string[] } = {}) {
+      const { signal } = options;
+      subscribed.push(options);
       while (!signal?.aborted) {
         if (events.length) { yield events.shift()!; continue; }
         await new Promise<void>(resolve => { arrived = resolve; signal?.addEventListener("abort", () => resolve(), { once: true }); });
@@ -138,7 +168,7 @@ for (const name of readdirSync(spool)) {
     cleanups.push(() => cleanup?.());
     return cleanup;
   }
-  return { tmp, directory, bundle, spool, binary, input, source, requests, headers, rows, lines, start, startV2, mcp,
+  return { tmp, directory, bundle, spool, binary, input, source, requests, headers, rows, calls, lines, start, startV2, mcp, subscribed,
     hold: () => writeFile(join(tmp, "hold"), ""), release: () => rm(join(tmp, "hold")), fail: () => writeFile(join(tmp, "fail"), ""),
     setMessages(value: unknown) { current = value; }, saturate() { saturated = true; }, failListing() { failList = 1; },
     breakSession(id: string) { broken.add(id); },
@@ -348,7 +378,9 @@ test("a plugin no setup has run for registers recall and converts nothing", asyn
 test("OpenCode 2: setup registers the MCP server, sweeps through the service, follows idle events, and its cleanup stops the work", async () => {
   const f = await fixture(2, { v2: true, memory: "acme/kb" });
   const cleanup = await f.startV2();
-  expect(f.mcp.get("funes")).toEqual({ type: "local", command: [f.binary, "mcp", "acme/kb"], environment });
+  expect(f.mcp.get("funes")).toEqual({ type: "local", command: [f.binary, "mcp", "acme/kb"], environment, cwd: f.bundle, pool: true });
+  await until(() => f.subscribed.length === 1);
+  expect(f.subscribed[0].types?.sort()).toEqual(["session.execution.failed", "session.execution.interrupted", "session.execution.succeeded", "session.idle", "session.status"]);
   await until(async () => (await f.lines("imported")).length === 4);
   expect(f.requests.map(r => r.pathname)).toEqual(["/api/session", "/api/session/ses_0", "/api/session/ses_0/message", "/api/session/ses_1", "/api/session/ses_1/message"]);
   expect(f.headers.every(h => h === BASIC_V2)).toBe(true);
@@ -381,13 +413,37 @@ test("OpenCode 2: a funes MCP server already configured is left alone, and the s
   await until(async () => (await readdir(join(f.bundle, "swept")).catch(() => [])).length === 1);
 });
 
-test("OpenCode 2: a registration naming another process converts nothing, and says so", async () => {
-  const f = await fixture(1, { v2: true, pid: process.pid + 1 });
+test("OpenCode 2 without a registration naming this process: sessions are read through the plugin context, no request made", async () => {
+  const f = await fixture(250, { v2: true, pid: process.pid + 1 });
+  await f.startV2();
+  await until(async () => (await f.lines("imported")).length === 500);
+  const lists = f.calls.filter(c => c.method === "list").map(c => c.input);
+  expect(lists).toEqual([{ limit: 200, directory: f.directory }, { limit: 200, cursor: "200" }, { limit: 200, cursor: "400" }]);
+  expect(f.calls.filter(c => c.method === "context").map(c => c.input)).toContainEqual({ sessionID: "ses_249" });
+  const newer = structuredClone(messagesV2);
+  if (newer[0].type === "user") newer[0].text = "newer snapshot";
+  f.setMessages(newer);
+  // A session of another project is that project's instance's to convert.
+  f.rows.push({ ...session, id: "ses_elsewhere", directory: join(f.tmp, "elsewhere") });
+  f.idleV2("ses_elsewhere");
+  f.idleV2("ses_1");
+  await until(async () => (await f.lines("imported")).length === 502);
+  expect((await f.lines("imported")).slice(500).map(t => [t.session_id, t.blocks[0].text])).toEqual([["ses_1", "newer snapshot"], ["ses_1", "Inspect first"]]);
+  expect((await f.lines("imported")).some(t => t.session_id === "ses_elsewhere")).toBe(false);
+  expect(f.requests).toEqual([]);
+  expect(await readFile(join(f.bundle, "funes-sync.log"), "utf8")).toContain("no background service registration names this process, so sessions are read through the plugin context, each from its last compaction on");
+}, 20000);
+
+test("OpenCode 2.0.x without a registration naming this process: nothing converted, recall registered, and the log says so", async () => {
+  const f = await fixture(1, { v2: true, pid: process.pid + 1, list: false });
   expect(await f.startV2()).toBeUndefined();
+  expect(f.mcp.has("funes")).toBe(true);
   f.idleV2("ses_0");
   await Bun.sleep(100);
   expect(f.requests).toEqual([]);
-  expect(await readFile(join(f.bundle, "funes-sync.log"), "utf8")).toContain("service");
+  expect(f.calls).toEqual([]);
+  expect(await f.lines("attempts")).toEqual([]);
+  expect(await readFile(join(f.bundle, "funes-sync.log"), "utf8")).toContain("so sessions are not indexed; OpenCode 2.1.0 and newer hand a plugin its sessions without one");
 });
 
 test("a turn keeps its seq across restarts once the message before it is reverted", async () => {
