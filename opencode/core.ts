@@ -52,6 +52,10 @@ function smallText(bytes: Buffer) {
   return text.includes("\uFFFD") ? undefined : text;
 }
 
+// Base64 as small text. What is too long to fit the limit is not decoded to find that out: a
+// session is read whole at every snapshot, its attachments with it.
+const decoded = (base64: string) => (base64.length > Math.ceil(TEXT_LIMIT / 3) * 4 ? undefined : smallText(Buffer.from(base64, "base64")));
+
 // One attachment: a line naming it, then its contents when those are small text. `data` is base64,
 // `url` a `data:` URL, `snippet` a selection OpenCode already extracted.
 function attachmentBlocks(file: { mime?: string; name?: string; data?: string; url?: string; snippet?: string }): Block[] {
@@ -59,11 +63,11 @@ function attachmentBlocks(file: { mime?: string; name?: string; data?: string; u
   const name = file.name || "attachment";
   let body: string | undefined;
   if (textual(mime, name)) {
-    if (file.data) body = smallText(Buffer.from(file.data, "base64"));
+    if (file.data) body = decoded(file.data);
     else if (file.url?.startsWith("data:")) {
       const marker = ";base64,";
       const at = file.url.indexOf(marker);
-      if (at !== -1) body = smallText(Buffer.from(file.url.slice(at + marker.length), "base64"));
+      if (at !== -1) body = decoded(file.url.slice(at + marker.length));
     }
     if (body === undefined && file.snippet && Buffer.byteLength(file.snippet) <= TEXT_LIMIT && !file.snippet.includes("\0")) body = file.snippet;
   }
