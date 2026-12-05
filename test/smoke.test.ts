@@ -124,7 +124,9 @@ exit 0
       throw new Error(`${error instanceof Error ? error.message : error}\n--- opencode serve stdout:\n${out.slice(-2000)}\n--- opencode serve stderr:\n${err.slice(-4000)}`);
     }
   }
-  return { tmp, project, env, spawn, prompt, converted, serving };
+  // The sessions funes was handed an answer of.
+  const answered = async () => new Set((await readFile(imported, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(turn => turn.role === "assistant").map(turn => turn.session_id)).size;
+  return { tmp, project, env, spawn, prompt, converted, answered, serving };
 }
 const basic = (password: string) => ({ authorization: `Basic ${btoa(`opencode:${password}`)}` });
 // Whether the server answers well; a request it accepts and holds while it starts is given up on.
@@ -155,9 +157,14 @@ test.skipIf(!V2)("OpenCode 2: the plugin registers funes and converts a prompted
     const { url, password } = JSON.parse(await readFile(registration, "utf8"));
     const headers = basic(password);
     await until(() => answers(`${url}/api/info`, headers), "OpenCode 2 to serve", 90_000);
-    await h.prompt([V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT], { OPENCODE_PASSWORD: password });
+    const run = [V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT];
+    await h.prompt(run, { OPENCODE_PASSWORD: password });
     // Registered by the plugin's MCP transform; OpenCode lists it once it has tried to connect.
     await until(async () => ((await (await fetch(`${url}/api/mcp?directory=${encodeURIComponent(h.project)}`, { headers })).json()).data as Array<{ name: string }>).some(s => s.name === "funes"), "funes among the MCP servers");
     await h.converted();
+    // The service loads the plugin for a project with its first session, which the startup sweep
+    // may then find; a second session is only converted by the event that ends its run.
+    await h.prompt(run, { OPENCODE_PASSWORD: password });
+    await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
   });
 }, 120_000);

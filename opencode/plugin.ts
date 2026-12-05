@@ -141,8 +141,8 @@ function service(): { url: string; password?: string } | undefined {
 // The OpenCode 2 plugin context (packages/plugin/src/promise), as far as it is used here.
 type Context = {
   location: { directory: string };
-  event: { subscribe(options?: { signal?: AbortSignal }): AsyncIterable<{ type: string; data?: { sessionID?: string; status?: { type: string } } }> };
-  mcp: { transform(edit: (editor: { get(name: string): object | undefined; set(name: string, config: { type: "local"; command: string[]; environment?: Record<string, string> }): void }) => void): Promise<void> };
+  event: { subscribe(options?: { signal?: AbortSignal; types?: string[] }): AsyncIterable<{ type: string; data?: { sessionID?: string; status?: { type: string } } }> };
+  mcp: { transform(edit: (editor: { get(name: string): object | undefined; set(name: string, config: { type: "local"; command: string[]; environment?: Record<string, string>; cwd?: string; pool?: boolean }): void }) => void): Promise<void> };
 };
 
 // The events that end a session's run in OpenCode 2, and the one its docs name for going idle.
@@ -153,7 +153,10 @@ const plugin: PluginModule & { id: string; setup(ctx: Context): Promise<(() => P
   id: "funes",
   async setup(ctx) {
     // Replayable: only registers when no `funes` server, disabled or custom, is configured.
-    await ctx.mcp.transform(editor => { if (!editor.get("funes")) editor.set("funes", { type: "local", command, environment }); });
+    // 2.2.6 and newer share one server between the projects that configure it identically, which
+    // takes a working directory that is the same for all of them; older ones ignore `pool` and
+    // start one for each.
+    await ctx.mcp.transform(editor => { if (!editor.get("funes")) editor.set("funes", { type: "local", command, environment, cwd: here, pool: true }); });
     if (!spool) return void log("no spool is recorded, so sessions are not indexed; install with `funes add opencode --from <bundle>`");
     const found = service();
     if (!found) return void log("no background service registration names this process, so sessions are not indexed; OpenCode 2 reads them through the service it runs as");
@@ -167,7 +170,9 @@ const plugin: PluginModule & { id: string; setup(ctx: Context): Promise<(() => P
       try {
         // A session has gone idle when its execution ends. 2.0.20 publishes no `session.idle`
         // or `session.status`, which its schema declares; they are taken too, should one appear.
-        for await (const event of ctx.event.subscribe({ signal: abort.signal })) {
+        // 2.2.0 and newer hand over only the types asked for; older ones ignore that and hand
+        // over every event, so each is still checked.
+        for await (const event of ctx.event.subscribe({ signal: abort.signal, types: [...ENDED, "session.status"] })) {
           const idle = ENDED.has(event.type) || (event.type === "session.status" && event.data?.status?.type === "idle");
           if (idle && event.data?.sessionID) run.idle(event.data.sessionID);
         }

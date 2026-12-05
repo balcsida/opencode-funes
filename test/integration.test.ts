@@ -115,9 +115,12 @@ for (const name of readdirSync(spool)) {
   const events: Array<{ type: string; data?: { sessionID?: string; status?: { type: string } } }> = [];
   let arrived: (() => void) | undefined;
   const mcp = new Map<string, object>();
+  const subscribed: Array<{ signal?: AbortSignal; types?: string[] }> = [];
   const ctx = {
     location: { directory },
-    event: { async *subscribe({ signal }: { signal?: AbortSignal } = {}) {
+    event: { async *subscribe(options: { signal?: AbortSignal; types?: string[] } = {}) {
+      const { signal } = options;
+      subscribed.push(options);
       while (!signal?.aborted) {
         if (events.length) { yield events.shift()!; continue; }
         await new Promise<void>(resolve => { arrived = resolve; signal?.addEventListener("abort", () => resolve(), { once: true }); });
@@ -138,7 +141,7 @@ for (const name of readdirSync(spool)) {
     cleanups.push(() => cleanup?.());
     return cleanup;
   }
-  return { tmp, directory, bundle, spool, binary, input, source, requests, headers, rows, lines, start, startV2, mcp,
+  return { tmp, directory, bundle, spool, binary, input, source, requests, headers, rows, lines, start, startV2, mcp, subscribed,
     hold: () => writeFile(join(tmp, "hold"), ""), release: () => rm(join(tmp, "hold")), fail: () => writeFile(join(tmp, "fail"), ""),
     setMessages(value: unknown) { current = value; }, saturate() { saturated = true; }, failListing() { failList = 1; },
     breakSession(id: string) { broken.add(id); },
@@ -348,7 +351,9 @@ test("a plugin no setup has run for registers recall and converts nothing", asyn
 test("OpenCode 2: setup registers the MCP server, sweeps through the service, follows idle events, and its cleanup stops the work", async () => {
   const f = await fixture(2, { v2: true, memory: "acme/kb" });
   const cleanup = await f.startV2();
-  expect(f.mcp.get("funes")).toEqual({ type: "local", command: [f.binary, "mcp", "acme/kb"], environment });
+  expect(f.mcp.get("funes")).toEqual({ type: "local", command: [f.binary, "mcp", "acme/kb"], environment, cwd: f.bundle, pool: true });
+  await until(() => f.subscribed.length === 1);
+  expect(f.subscribed[0].types?.sort()).toEqual(["session.execution.failed", "session.execution.interrupted", "session.execution.succeeded", "session.idle", "session.status"]);
   await until(async () => (await f.lines("imported")).length === 4);
   expect(f.requests.map(r => r.pathname)).toEqual(["/api/session", "/api/session/ses_0", "/api/session/ses_0/message", "/api/session/ses_1", "/api/session/ses_1/message"]);
   expect(f.headers.every(h => h === BASIC_V2)).toBe(true);

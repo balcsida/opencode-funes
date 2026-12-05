@@ -58,7 +58,9 @@ is kept in front, and `funes index` and `funes push` run with the same. Existing
 including a disabled or custom funes server, are preserved. The agent discovers the tools from
 funes itself; the plugin does not restate them. OpenCode 2 has no configuration hook: there the plugin registers
 the same server through the MCP domain, again only when none named `funes` is configured, and
-it shows up as `mcp.servers.funes` in OpenCode 2's terms.
+it shows up as `mcp.servers.funes` in OpenCode 2's terms. It is registered as a shared server
+(`pool`), started in the bundle's directory, so OpenCode 2.2.6 and newer run one funes for every
+project; older ones run one for each.
 
 `funes bind <memory>` changes the memory, every installed agent following: funes re-runs this
 setup, which records the memory beside the bundle, and OpenCode takes it at its next start.
@@ -92,8 +94,9 @@ registers in `~/.local/state/opencode/service.json` (under `$XDG_STATE_HOME` whe
 plugin hosted by anything else — `opencode serve` in the foreground, an embedded server —
 finds no registration naming its process, logs that, and still registers recall. A session has
 gone idle when OpenCode 2 reports its execution ended. The service loads one plugin instance
-per project it serves and hands each the whole event stream; an instance converts the sessions
-of its own project and leaves the rest to theirs.
+per project it serves and hands each every project's events, from OpenCode 2.2.0 only the ones
+the plugin asks for (those that end a run); an instance converts the sessions of its own project
+and leaves the rest to theirs.
 
 funes is append-only, and OpenCode's history is not. A turn's `seq` is given once, in the
 order turns are first converted, and the plugin remembers it beside the bundle: a message
@@ -175,7 +178,9 @@ bun run smoke                        # real OpenCode 1 and 2, fetched into .smok
 The smoke test drives the real binaries of both lines, fetched from npm once by
 `scripts/smoke`: each is installed with the bundle the way funes installs it, given a fake
 model that streams one answer, served in the background, and asked through `opencode run`
-for a prompt, until funes is handed the session and the `funes` MCP server is listed. It
+for a prompt, until funes is handed the session and the `funes` MCP server is listed.
+OpenCode 2 is asked twice: its service loads the plugin with a project's first session, which
+the startup sweep may find, so only the second is sure to be converted by going idle. It
 needs no model and no network beyond the fetch. `OPENCODE_V1` and `OPENCODE_V2` name binaries
 of your own, and `SMOKE_KEEP=1` leaves the temporary homes behind, logs included. Pull
 requests run the tests, the typecheck and the smoke test on Linux and macOS.
