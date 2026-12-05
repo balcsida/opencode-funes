@@ -149,12 +149,13 @@ ids the plugin gives them, so a session converted this way and one captured live
 session in the memory. Turns are numbered as the session stands, without the plugin's
 record. Neither path writes OpenCode storage or requests model inference.
 
-The CLI tells the two servers apart by `GET /api/info`, which only OpenCode 2 answers. An
-OpenCode 1 server is read through the pinned v1 SDK: session lists grow from 100 to 102400
-until a response is shorter than the requested limit, avoiding timestamp cursor gaps and the
-default 100-session cap, and a saturated ceiling fails explicitly. This relies on OpenCode
-1.18.31's runtime `limit` support, which its v1 TypeScript query declaration omits; message
-fetches have no limit, so OpenCode returns the complete oldest-first list. An OpenCode 2
+The CLI tells the two servers apart by `GET /api/info`, where OpenCode 2 names its version;
+OpenCode 1 answers there with its web UI, as on any path it does not know. An OpenCode 1
+server is read through the pinned v1 SDK: session lists grow from 100 to 102400 until a
+response is shorter than the requested limit, avoiding timestamp cursor gaps and the default
+100-session cap, and a saturated ceiling fails explicitly. This relies on OpenCode 1.18.31's
+runtime `limit` support, which its v1 TypeScript query declaration omits; message fetches have
+no limit, so OpenCode returns the complete oldest-first list. An OpenCode 2
 server is read through its HTTP API with `fetch`: sessions and messages come in pages of 200
 followed by cursor, messages oldest first. The plugin preserves the supplied client's
 transport and authentication, including in-process servers, and depends on no `@opencode`
@@ -186,10 +187,11 @@ for a prompt, until funes is handed the session and the `funes` MCP server is li
 OpenCode 2 is asked twice: its service loads the plugin with a project's first session, which
 the startup sweep may find, so only the second is sure to be converted by going idle. It is then
 served once more in the foreground, where nothing registers a service and the plugin reads
-sessions through its context. It needs no model and no network beyond the fetch. `OPENCODE_V1`
-and `OPENCODE_V2` name binaries of your own, and `SMOKE_KEEP=1` leaves the temporary homes
-behind, logs included. Pull requests run the tests, the typecheck and the smoke test on Linux
-and macOS.
+sessions through its context. The CLI's `backfill` is run against the served OpenCode 1 and the
+OpenCode 2 service too, which is how it is known to tell them apart. It needs no model and no
+network beyond the fetch. `OPENCODE_V1` and `OPENCODE_V2` name binaries of your own, and
+`SMOKE_KEEP=1` leaves the temporary homes behind, logs included. Pull requests run the tests,
+the typecheck and the smoke test on Linux and macOS.
 
 To try a working copy in OpenCode itself, on the memory this host is bound to:
 

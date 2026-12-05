@@ -126,7 +126,14 @@ exit 0
   }
   // The sessions funes was handed an answer of.
   const answered = async () => new Set((await readFile(imported, "utf8")).trim().split("\n").map(line => JSON.parse(line)).filter(turn => turn.role === "assistant").map(turn => turn.session_id)).size;
-  return { tmp, project, env, spawn, prompt, converted, answered, serving };
+  // What `opencode-funes backfill` prints, run as a user would against the server at `url`.
+  async function backfilled(url: string, password: string) {
+    const cli = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "backfill", "--url", url, "--directory", project, "--out", join(tmp, "backfill-out")],
+      { env: { ...env, OPENCODE_SERVER_PASSWORD: password }, stdout: "pipe", stderr: "pipe" });
+    const [out, err] = await Promise.all([new Response(cli.stdout).text(), new Response(cli.stderr).text(), cli.exited]);
+    return out + err;
+  }
+  return { tmp, project, env, spawn, prompt, converted, answered, backfilled, serving };
 }
 const basic = (password: string) => ({ authorization: `Basic ${btoa(`opencode:${password}`)}` });
 // Whether the server answers well; a request it accepts and holds while it starts is given up on.
@@ -144,6 +151,7 @@ test.skipIf(!V1)("OpenCode 1: the plugin registers funes and converts a prompted
     // Registered by the plugin's config hook; OpenCode lists it once it has tried to connect.
     await until(async () => Object.keys(await (await fetch(`${url}/mcp?directory=${encodeURIComponent(h.project)}`, { headers })).json()).includes("funes"), "funes among the MCP servers");
     await h.converted();
+    expect(await h.backfilled(url, "smoke")).toContain("Converted 1 OpenCode 1 sessions");
   });
 }, 120_000);
 
@@ -166,6 +174,7 @@ test.skipIf(!V2)("OpenCode 2: the plugin registers funes and converts a prompted
     // may then find; a second session is only converted by the event that ends its run.
     await h.prompt(run, { OPENCODE_PASSWORD: password });
     await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
+    expect(await h.backfilled(url, password)).toContain("Converted 2 OpenCode 2 sessions");
   });
 }, 120_000);
 

@@ -15,8 +15,10 @@ try {
   const password = process.env.OPENCODE_SERVER_PASSWORD;
   const username = process.env.OPENCODE_SERVER_USERNAME ?? "opencode";
   const headers = password ? { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}` } : undefined;
-  // OpenCode 2 serves its API under /api, where OpenCode 1 has nothing.
-  const v2 = (await fetch(new URL("/api/info", url), { headers })).ok;
+  // OpenCode 2 names its version at /api/info. OpenCode 1 answers there, as on any path it does
+  // not know, with its web UI: a 200 that is not JSON.
+  const info = await (await fetch(new URL("/api/info", url), { headers })).json().catch(() => undefined);
+  const v2 = Number.parseInt(info?.version) >= 2;
   const source = v2 ? sourceV2(url, values.directory, headers) : sourceV1(createOpencodeClient({ baseUrl: url.toString(), headers }), values.directory);
   const count = await backfill(source, values.out);
   console.log(`Converted ${count} OpenCode ${v2 ? 2 : 1} sessions into ${values.out}. Index them with: funes index ${values.out}`);

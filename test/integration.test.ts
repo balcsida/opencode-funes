@@ -89,6 +89,8 @@ for (const name of readdirSync(spool)) {
       const row = rowsV2().find(r => r.id === id);
       return row ? Response.json({ data: row }) : new Response("Not found", { status: 404 });
     }
+    // OpenCode 1 answers a path it does not know with its web UI.
+    if (url.pathname.startsWith("/api/")) return new Response("<!doctype html><title>OpenCode</title>", { headers: { "content-type": "text/html" } });
     if (url.pathname === "/session") {
       if (failList-- > 0) return Response.json({ error: "offline" }, { status: 503 });
       const limit = Number(url.searchParams.get("limit"));
