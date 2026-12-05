@@ -168,3 +168,24 @@ test.skipIf(!V2)("OpenCode 2: the plugin registers funes and converts a prompted
     await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
   });
 }, 120_000);
+
+// OpenCode 2.1.0 is the first to hand a plugin its sessions, which is what a server without a
+// service registration relies on.
+const foreground = V2 && Bun.semver.order(Bun.spawnSync([V2, "--version"]).stdout.toString().match(/\d+\.\d+\.\d+/)?.[0] ?? "0.0.0", "2.1.0") >= 0;
+
+test.skipIf(!foreground)("OpenCode 2 in the foreground: the plugin reads sessions through its context and converts a prompted session", async () => {
+  const h = await home(fakeModel());
+  const port = freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const auth = { OPENCODE_PASSWORD: "smoke" };
+  await h.serving([V2!, "serve", "--hostname", "127.0.0.1", "--port", String(port), "--print-logs", "--log-level", "info"], auth, async () => {
+    await until(() => answers(`${url}/api/info`, basic("smoke")), "OpenCode 2 to serve", 90_000);
+    const run = [V2!, "run", "--server", url, "--format", "json", "-m", "fake/fake-model", PROMPT];
+    await h.prompt(run, auth);
+    await h.converted();
+    await h.prompt(run, auth);
+    await until(async () => await h.answered() === 2, "the second session to be converted when it goes idle");
+    expect(existsSync(join(h.env.XDG_STATE_HOME, "opencode/service.json"))).toBe(false);
+    expect(await readFile(join(h.env.HOME, ".funes/agents/opencode/funes-sync.log"), "utf8")).toContain("read through the plugin context");
+  });
+}, 120_000);

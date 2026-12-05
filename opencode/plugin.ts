@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { emit, index, publish, replace, sourceV1, sourceV2, type Source } from "./core";
+import { emit, index, publish, replace, sourceV1, sourceV2, sourceV2Plugin, type SessionsV2, type Source } from "./core";
 
 const here = import.meta.dirname;
 const LOG = join(here, "funes-sync.log");
@@ -129,7 +129,8 @@ function sync(directory: string, source: Source) {
 
 // OpenCode 2 hands a plugin no client. Sessions are read through the background service the
 // plugin runs in, which registers its URL and password in the XDG state directory
-// (packages/client/src/service.ts); another process's registration is not this server.
+// (packages/client/src/service.ts); another process's registration is not this server, and
+// a plugin without one of its own reads sessions through its context.
 function service(): { url: string; password?: string } | undefined {
   try {
     const file = join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "opencode", "service.json");
@@ -141,6 +142,7 @@ function service(): { url: string; password?: string } | undefined {
 // The OpenCode 2 plugin context (packages/plugin/src/promise), as far as it is used here.
 type Context = {
   location: { directory: string };
+  session: Omit<SessionsV2, "list"> & Partial<Pick<SessionsV2, "list">>;
   event: { subscribe(options?: { signal?: AbortSignal; types?: string[] }): AsyncIterable<{ type: string; data?: { sessionID?: string; status?: { type: string } } }> };
   mcp: { transform(edit: (editor: { get(name: string): object | undefined; set(name: string, config: { type: "local"; command: string[]; environment?: Record<string, string>; cwd?: string; pool?: boolean }): void }) => void): Promise<void> };
 };
@@ -159,10 +161,16 @@ const plugin: PluginModule & { id: string; setup(ctx: Context): Promise<(() => P
     await ctx.mcp.transform(editor => { if (!editor.get("funes")) editor.set("funes", { type: "local", command, environment, cwd: here, pool: true }); });
     if (!spool) return void log("no spool is recorded, so sessions are not indexed; install with `funes add opencode --from <bundle>`");
     const found = service();
-    if (!found) return void log("no background service registration names this process, so sessions are not indexed; OpenCode 2 reads them through the service it runs as");
-    const headers = found.password ? { authorization: `Basic ${Buffer.from(`opencode:${found.password}`).toString("base64")}` } : undefined;
     const { directory } = ctx.location;
-    const run = sync(directory, sourceV2(found.url, directory, headers));
+    let source: Source;
+    if (found) {
+      const headers = found.password ? { authorization: `Basic ${Buffer.from(`opencode:${found.password}`).toString("base64")}` } : undefined;
+      source = sourceV2(found.url, directory, headers);
+    } else if (ctx.session.list) {
+      log("no background service registration names this process, so sessions are read through the plugin context, each from its last compaction on");
+      source = sourceV2Plugin(ctx.session as SessionsV2, directory);
+    } else return void log("no background service registration names this process, so sessions are not indexed; OpenCode 2.1.0 and newer hand a plugin its sessions without one");
+    const run = sync(directory, source);
     const abort = new AbortController();
     // Subscribed before the sweep lists: a session that ends while this plugin loads is either
     // listed as changed or seen ending, never lost between the two.

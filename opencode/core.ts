@@ -11,7 +11,8 @@ type Turn = { format: 1; session_id: string; cwd: string; turn_uuid: string; par
 export type Row = { id: string; directory: string; updated: number };
 // A finished message reduced to its turn: `blocks` is empty when nothing of it is kept.
 export type Item = { id: string; role: string; parent?: string; created: number; blocks: Block[] };
-// Where a project's sessions are read: OpenCode 1's SDK client, or OpenCode 2's HTTP API.
+// Where a project's sessions are read: OpenCode 1's SDK client, OpenCode 2's HTTP API, or the
+// session domain OpenCode 2 hands a plugin.
 export type Source = {
   list(signal?: AbortSignal): Promise<Row[]>;
   read(id: string, signal?: AbortSignal): Promise<{ session: Row; messages: Item[] }>;
@@ -120,6 +121,20 @@ export function sourceV1(client: OpencodeClient, directory: string): Source {
   };
 }
 
+// Every page of a cursor-paged listing, the first as asked, the rest by cursor.
+async function paged<T>(page: (cursor?: string) => Promise<{ data: T[]; cursor: { next?: string } }>): Promise<T[]> {
+  const rows: T[] = [];
+  // ponytail: no ceiling on pages; a 200-row page per request bounds memory, not count.
+  for (let cursor: string | undefined; ;) {
+    const result = await page(cursor);
+    rows.push(...result.data);
+    // OpenCode 2.0.20 hands a next cursor with a last full page too; the page after it is empty.
+    cursor = result.cursor.next;
+    if (!cursor || !result.data.length) return rows;
+  }
+}
+const rowV2 = (s: SessionV2): Row => ({ id: s.id, directory: s.location.directory, updated: s.time.updated });
+
 // OpenCode 2, through its HTTP API: cursor-paged listings under /api, read whole.
 export function sourceV2(url: string | URL, directory: string, headers?: HeadersInit): Source {
   async function get<T>(path: string, params: Record<string, string>, signal?: AbortSignal): Promise<T> {
@@ -130,24 +145,42 @@ export function sourceV2(url: string | URL, directory: string, headers?: Headers
     return await response.json() as T;
   }
   // The first page as asked, the rest by cursor: a cursor carries the filter and order it was made with.
-  async function pages<T>(path: string, params: Record<string, string>, signal?: AbortSignal): Promise<T[]> {
-    const rows: T[] = [];
-    // ponytail: no ceiling on pages; a 200-row page per request bounds memory, not count.
-    for (let cursor: string | undefined; ;) {
-      const page = await get<{ data: T[]; cursor: { next?: string } }>(path, cursor ? { limit: "200", cursor } : { limit: "200", ...params }, signal);
-      rows.push(...page.data);
-      // OpenCode 2.0.20 hands a next cursor with a last full page too; the page after it is empty.
-      cursor = page.cursor.next;
-      if (!cursor || !page.data.length) return rows;
-    }
-  }
-  const row = (s: SessionV2): Row => ({ id: s.id, directory: s.location.directory, updated: s.time.updated });
+  const pages = <T>(path: string, params: Record<string, string>, signal?: AbortSignal) =>
+    paged(cursor => get<{ data: T[]; cursor: { next?: string } }>(path, cursor ? { limit: "200", cursor } : { limit: "200", ...params }, signal));
   return {
-    list: signal => pages<SessionV2>("/api/session", { directory }, signal).then(rows => rows.map(row)),
+    list: signal => pages<SessionV2>("/api/session", { directory }, signal).then(rows => rows.map(rowV2)),
     async read(id, signal) {
       const session = await get<{ data: SessionV2 }>(`/api/session/${id}`, {}, signal);
       const messages = await pages<MessageV2>(`/api/session/${id}/message`, { order: "asc" }, signal);
-      return { session: row(session.data), messages: itemsV2(messages) };
+      return { session: rowV2(session.data), messages: itemsV2(messages) };
+    },
+  };
+}
+
+// The session domain of the OpenCode 2 plugin context (packages/plugin/src/promise/session.ts),
+// as far as it is read; `list` came with 2.1.0.
+export type SessionsV2 = {
+  list(input: { directory?: string; limit?: number; cursor?: string }): Promise<{ data: SessionV2[]; cursor: { next?: string } }>;
+  get(input: { sessionID: string }): Promise<SessionV2>;
+  context(input: { sessionID: string }): Promise<MessageV2[]>;
+};
+
+// OpenCode 2 from inside it: no server to find or sign in to. `context` is what the model is
+// given, so a session is read from its last compaction on. The domain takes no signal: a call
+// under way finishes, and none is made once the signal has aborted.
+// ponytail: a snapshot after a compaction replaces a turns file funes has not drained, and the
+// turns before the compaction with it; keep what the file holds if turns prove to go missing.
+export function sourceV2Plugin(sessions: SessionsV2, directory: string): Source {
+  return {
+    list: signal => paged(cursor => {
+      signal?.throwIfAborted();
+      return sessions.list(cursor ? { limit: 200, cursor } : { limit: 200, directory });
+    }).then(rows => rows.map(rowV2)),
+    async read(id, signal) {
+      signal?.throwIfAborted();
+      const session = await sessions.get({ sessionID: id });
+      signal?.throwIfAborted();
+      return { session: rowV2(session), messages: itemsV2(await sessions.context({ sessionID: id })) };
     },
   };
 }
