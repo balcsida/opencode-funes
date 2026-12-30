@@ -5,12 +5,12 @@ import { mkdir, readFile, rename, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 type Block = { block_type: "text" | "thinking" | "tool_use" | "tool_result"; text: string; tool_name?: string; tool_use_id?: string };
-type Turn = { format: 1; session_id: string; cwd: string; turn_uuid: string; parent_uuid?: string; seq: number; ts: string; role: string; blocks: Block[]; harness: "opencode" };
+type Turn = { format: 1; session_id: string; cwd: string; turn_uuid: string; parent_uuid?: string; seq: number; ts: string; role: string; model?: string; blocks: Block[]; harness: "opencode" };
 
 // A session as either OpenCode describes it, reduced to what a turns file needs.
 export type Row = { id: string; directory: string; updated: number };
 // A finished message reduced to its turn: `blocks` is empty when nothing of it is kept.
-export type Item = { id: string; role: string; parent?: string; created: number; blocks: Block[] };
+export type Item = { id: string; role: string; parent?: string; created: number; model?: string; blocks: Block[] };
 // Where a project's sessions are read: OpenCode 1's SDK client, OpenCode 2's HTTP API, or the
 // session domain OpenCode 2 hands a plugin.
 export type Source = {
@@ -29,6 +29,7 @@ export function turnsOf(session: Row, messages: Item[], order: string[] = []): T
     const seq = seqs.get(message.id) ?? order.push(message.id) - 1;
     return [{ format: 1, session_id: session.id, cwd: session.directory, turn_uuid: message.id,
       ...(message.parent && { parent_uuid: message.parent }),
+      ...(message.model && { model: message.model }),
       seq, ts: new Date(message.created).toISOString(), role: message.role, blocks: message.blocks, harness: "opencode" }];
   });
 }
@@ -64,7 +65,7 @@ type ToolV2 = { type: "tool"; id: string; name: string; state:
   | { status: "error"; input: unknown; error: { message: string }; content?: ContentV2[] } };
 export type MessageV2 =
   | { type: "user" | "synthetic"; id: string; text?: string; time: { created: number } }
-  | { type: "assistant"; id: string; content: Array<{ type: "text" | "reasoning"; text: string } | ToolV2>; error?: unknown; time: { created: number; completed?: number } }
+  | { type: "assistant"; id: string; model?: { id: string; providerID?: string; variant?: string }; content: Array<{ type: "text" | "reasoning"; text: string } | ToolV2>; error?: unknown; time: { created: number; completed?: number } }
   | { type: "agent-switched" | "model-switched" | "location-switched" | "system" | "skill" | "shell" | "compaction" | "idle"; id: string; time: { created: number } };
 
 // OpenCode 2: a message is one object with its content. What was said to the model is kept:
@@ -93,7 +94,7 @@ export function itemsV2(messages: MessageV2[]): Item[] {
         : part.state.content.flatMap(c => (c.type === "text" ? [c.text] : [])).join("\n");
       blocks.push({ block_type: "tool_use", text: JSON.stringify(part.state.input ?? {}), ...tool }, { block_type: "tool_result", text, ...tool });
     }
-    return [{ ...item, role: "assistant", parent, blocks }];
+    return [{ ...item, role: "assistant", parent, ...(message.model?.id && { model: message.model.id }), blocks }];
   });
 }
 
