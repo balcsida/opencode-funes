@@ -106,3 +106,15 @@ test("a tool call recorded without its input or output still makes two blocks fu
     { block_type: "tool_result", text: "", tool_name: "read", tool_use_id: "call_one" },
   ]);
 });
+
+test("OpenCode 2 assistant turns keep the model in the funes turns format's model field", () => {
+  const input: MessageV2[] = [
+    { type: "user", id: "msg_001", text: "Hello", time: { created: 1000 } },
+    { type: "assistant", id: "msg_002", model: { id: "omlx/Qwen4-35B-A3B-oQ3h-mtp", providerID: "omlx", variant: "default" },
+      content: [{ type: "text", text: "Hi" }], time: { created: 2000, completed: 3000 } },
+  ];
+  const turns = turnsOf(row, itemsV2(input));
+  expect(turns[0].model).toBeUndefined();
+  expect(turns[1].model).toBe("omlx/Qwen4-35B-A3B-oQ3h-mtp");
+  expect(turns[1].blocks).toEqual([{ block_type: "text", text: "Hi" }]);
+});
